@@ -12,7 +12,8 @@ import {
   failGroupTask,
   getRunningTimers,
   acceptGroupInvite,
-  declineGroupInvite
+  declineGroupInvite,
+  getGroupInvites
 } from './timer.controller.js'; // 1. 컨트롤러 함수들 import
 
 const router = express.Router();
@@ -29,6 +30,9 @@ router.post('/personal/:timerId/fail', authMiddleware, failPersonalTimer);
 
 // 기능 2: 그룹 타이머 생성 (Social 모듈 연동 + 초대 알림)
 router.post('/group', authMiddleware, createGroupTimer);
+
+// 내가 받은 그룹 초대 목록
+router.get('/group/invites', authMiddleware, getGroupInvites);
 
 // 그룹 초대 수락/거절
 router.post('/group/:groupId/accept', authMiddleware, acceptGroupInvite);

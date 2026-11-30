@@ -174,6 +174,27 @@ export const createGroupTimer = async (req, res) => {
     if (!deadline || isNaN(new Date(deadline).getTime())) {
       return res.status(400).json({ message: '유효한 마감 시간(deadline)이 필요합니다.' });
     }
+    if (typeof todo !== 'string' || todo.trim() === '') {
+      return res.status(400).json({ message: '그룹 할 일(todo)을 입력해주세요.' });
+    }
+
+    // 초대 대상은 ACCEPTED 상태의 친구로 제한 (아무 유저 ID나 초대하는 것 방지)
+    const requestedIds = [...new Set((Array.isArray(invitedUserIds) ? invitedUserIds : [])
+      .map(Number)
+      .filter((id) => Number.isInteger(id) && id !== userId))];
+    let friendIds = [];
+    if (requestedIds.length > 0) {
+      const friendships = await prisma.friend.findMany({
+        where: {
+          status: 'ACCEPTED',
+          OR: [
+            { requesterId: userId, addresseeId: { in: requestedIds } },
+            { addresseeId: userId, requesterId: { in: requestedIds } },
+          ],
+        },
+      });
+      friendIds = friendships.map((f) => (f.requesterId === userId ? f.addresseeId : f.requesterId));
+    }
 
     // 1. Social 서비스의 그룹 생성 로직 호출
     // (makeGroupWithFriends 함수 내부에서 prisma.group.create를 할 때 todo, deadline을 넣도록 수정 필요)
@@ -181,7 +202,7 @@ export const createGroupTimer = async (req, res) => {
     
     const newGroup = await prisma.group.create({
       data: {
-        todo: todo,           // 그룹 공통 할일 저장
+        todo: todo.trim(),    // 그룹 공통 할일 저장
         deadline: new Date(deadline), // 마감 시간 저장
         status: 'ACTIVE',
         
@@ -190,7 +211,7 @@ export const createGroupTimer = async (req, res) => {
           create: [
             { userId: userId, status: 'ACCEPTED' }, // 방장 (나)
             // 초대된 친구들 (검증 로직 생략하고 바로 넣는 예시)
-            ...(invitedUserIds || []).map(id => ({ userId: id, status: 'INVITED' }))
+            ...friendIds.map(id => ({ userId: id, status: 'INVITED' }))
           ]
         }
       },
@@ -198,11 +219,11 @@ export const createGroupTimer = async (req, res) => {
     });
 
     // 2. 초대 알림 발송 (기존 로직)
-    if (invitedUserIds && invitedUserIds.length > 0) {
+    if (friendIds.length > 0) {
       // 서비스 직접 호출 (서버리스 환경에서 HTTP 자기호출/응답 후 비동기 작업은 유실될 수 있음)
       try {
         await notificationService.sendGroupInvites(
-          invitedUserIds,
+          friendIds,
           req.user.nickname || '친구',
           todo || '그룹 타이머',
           newGroup.id
@@ -215,6 +236,46 @@ export const createGroupTimer = async (req, res) => {
     res.status(201).json(newGroup);
   } catch (error) {
     console.error('🔥 그룹 타이머 생성 오류:', error);
+    res.status(500).json({ message: '서버 오류' });
+  }
+};
+
+/**
+ * API: GET /api/timers/group/invites
+ * 기능: 내가 받은 그룹 초대 목록 (INVITED 상태, 그룹이 ACTIVE인 것만)
+ * 설명: 웹은 FCM 푸시를 받을 수 없으므로, 앱 진입 시 이 API로 초대를 조회합니다.
+ */
+export const getGroupInvites = async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    const invites = await prisma.groupMembership.findMany({
+      where: { userId, status: 'INVITED', group: { status: 'ACTIVE' } },
+      include: {
+        group: {
+          include: {
+            // 가장 먼저 만들어진 멤버십 = 그룹을 만든 사람
+            members: {
+              orderBy: { id: 'asc' },
+              take: 1,
+              include: { user: { select: { nickname: true } } },
+            },
+          },
+        },
+      },
+      orderBy: { id: 'desc' },
+    });
+
+    res.status(200).json(
+      invites.map((m) => ({
+        groupId: m.groupId,
+        todo: m.group.todo,
+        deadline: m.group.deadline,
+        inviterNickname: m.group.members[0]?.user?.nickname ?? '친구',
+      }))
+    );
+  } catch (error) {
+    console.error('🔥 그룹 초대 목록 조회 오류:', error);
     res.status(500).json({ message: '서버 오류' });
   }
 };
